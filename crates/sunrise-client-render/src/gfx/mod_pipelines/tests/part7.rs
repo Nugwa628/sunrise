@@ -195,62 +195,87 @@ void main() {
         let bindings = ResolvedDrawBindings {
             entries: vec![
                 texture(2, [0, 0, 255, 255]),
-                texture(1, [255, 0, 0, 255]),
+                texture(1, [186, 0, 0, 255]),
                 texture(3, [0, 255, 0, 255]),
             ],
             sampler_layout: SamplerLayout::default(),
             push_constants: None,
         };
-        let format = wgpu::TextureFormat::Rgba8Unorm;
-        let mut primitives = WorldPrimitives::new(&device, (format, false));
-        primitives.pipelines.build(&device, &set, None).unwrap();
-        primitives
-            .pipelines
-            .resolve_item(&device, format, 4, 0, &setup, Some(&bindings))
+        let plan = set.built()[0]
+            .as_ref()
+            .unwrap()
+            .item_bindings(&setup, false, false, false)
             .unwrap();
-        primitives.pipelines.upload_items(
-            &mut |b, data| queue.write_buffer(b, 0, data),
-            || fallback_vanilla_blocks(view_proj(), [SIZE, SIZE], 0.),
-            view_proj(),
-        );
-        let vertices = [
-            quad([0., 0., 32., 64.], 2., [255; 4]),
-            quad([32., 0., 64., 64.], 2., [255; 4]),
-        ]
-        .concat()
-        .into_iter()
-        .map(|v| Vertex {
-            pos: v.pos,
-            uv: v.uv,
-            color: v.color,
-            ..bytemuck::Zeroable::zeroed()
-        })
-        .collect::<Vec<_>>();
-        let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: None,
-            contents: bytemuck::cast_slice(&vertices),
-            usage: wgpu::BufferUsages::VERTEX,
-        });
-        let indices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: None,
-            contents: bytemuck::cast_slice(&[0u32, 1, 2, 2, 3, 0]),
-            usage: wgpu::BufferUsages::INDEX,
-        });
-        let pixel = render_with(
-            (&device, &queue),
-            &mut primitives,
-            format,
-            Batch::default(),
-            false,
-            |p, pass, _| {
-                pass.set_vertex_buffer(0, buffer.slice(..));
-                pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-                p.pipelines.bind_item(pass, 4, false, false);
-                pass.draw_indexed(0..6, 0, 0..1);
-                p.pipelines.bind_item(pass, 4, true, true);
-                pass.draw_indexed(0..6, 4, 0..1);
-            },
-        );
-        assert_eq!(pixel(16, 32), [255.; 4]);
-        assert_eq!(pixel(48, 32), [255.; 4]);
+        use wgpu::TextureFormat::{Rgba8Unorm, Rgba16Float};
+        for (world, linear, format, expected) in [
+            (Rgba8Unorm, false, Rgba8Unorm, [186., 255., 255., 255.]),
+            (Rgba16Float, true, Rgba16Float, [0.5, 1., 1., 1.]),
+            (Rgba16Float, true, Rgba8Unorm, [186., 255., 255., 255.]),
+            (Rgba16Float, false, Rgba8Unorm, [186., 255., 255., 255.]),
+        ] {
+            let mut primitives = WorldPrimitives::new(&device, (world, linear));
+            primitives.pipelines.build(&device, &set, None).unwrap();
+            primitives
+                .pipelines
+                .resolve_item(&device, format, 4, 0, &plan, Some(&bindings))
+                .unwrap();
+            let mut writes = Vec::new();
+            let previous = primitives.pipelines.last_vanilla_blocks;
+            primitives.pipelines.upload_items(
+                &mut |b, data| {
+                    assert_ne!(b, &primitives.pipelines.vanilla);
+                    writes.push(b.clone());
+                    queue.write_buffer(b, 0, data)
+                },
+                || fallback_vanilla_blocks(view_proj(), [SIZE, SIZE], 0.),
+                view_proj(),
+            );
+            assert_eq!(writes.len(), 2);
+            assert_ne!(writes[0], writes[1]);
+            assert_eq!(previous, primitives.pipelines.last_vanilla_blocks);
+            let vertices = [
+                quad([0., 0., 32., 64.], 2., [255; 4]),
+                quad([32., 0., 64., 64.], 2., [255; 4]),
+            ]
+            .concat()
+            .into_iter()
+            .map(|v| Vertex {
+                pos: v.pos,
+                uv: v.uv,
+                color: v.color,
+                ..bytemuck::Zeroable::zeroed()
+            })
+            .collect::<Vec<_>>();
+            let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: None,
+                contents: bytemuck::cast_slice(&vertices),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+            let indices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: None,
+                contents: bytemuck::cast_slice(&[0u32, 1, 2, 2, 3, 0]),
+                usage: wgpu::BufferUsages::INDEX,
+            });
+            let pixel = render_with(
+                (&device, &queue),
+                &mut primitives,
+                format,
+                Batch::default(),
+                false,
+                |p, pass, _| {
+                    pass.set_vertex_buffer(0, buffer.slice(..));
+                    pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+                    if world == format {
+                        p.pipelines.bind_item(pass, 4, false, false);
+                        pass.draw_indexed(0..6, 0, 0..1);
+                    }
+                    p.pipelines.bind_item(pass, 4, true, true);
+                    pass.draw_indexed(0..6, 4, 0..1);
+                },
+            );
+            if world == format {
+                assert_near(pixel(16, 32), expected, 0.005, "world");
+            }
+            assert_near(pixel(48, 32), expected, 0.005, "overlay hand");
+        }
     }

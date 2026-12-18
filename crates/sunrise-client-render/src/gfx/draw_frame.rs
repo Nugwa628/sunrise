@@ -1537,6 +1537,8 @@ impl Renderer {
             .as_ref()
             .expect("world primitives")
             .pipelines;
+        // Item runs can exist without a mod batch. Upload their world and hand blocks
+        // independently of the vanilla buffer patched by offscreen passes.
         if item_pipelines.has_item_types()
             && (!self.entity_batch.item_ranges.is_empty()
                 || entity_batch::has_item(&frame.hand[..hand_quads as usize * 4]))

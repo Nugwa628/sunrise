@@ -107,28 +107,27 @@ impl item_render::ItemDrawEnv for Env<'_, '_> {
             let pipeline = pipelines.built()[slot as usize]
                 .as_ref()
                 .ok_or(mod_api::RenderTypeError::Invalid)?;
-            let bindings = pipeline.item_bindings(
+            let plan = pipeline.item_bindings(
                 setup,
                 gui,
                 self.game.client.settings.improved_transparency && gpu.supports_oit(),
-                self.game.shader_pack_active(),
-                |bindings, overlay| {
-                    self.game.resolve_bindings_against(
-                        &pipeline.bind_group_layout,
-                        0,
-                        pipelines.writes_depth(slot),
-                        overlay,
-                        bindings,
-                        None,
-                        &[],
-                        "",
-                        &[],
-                        false,
-                        &mut |_| unreachable!("item uniforms refused"),
-                        &mut |_| unreachable!("item texel buffers refused"),
-                    )
-                },
+                self.game.shader_pack_active(self.lp),
             )?;
+            let bindings = self
+                .game
+                .resolve_bindings_against(
+                    sunrise_client_render::mod_pipelines::BindingInputs::Item(&plan),
+                    0,
+                    pipelines.writes_depth(slot),
+                    None,
+                    &[],
+                    "",
+                    &[],
+                    false,
+                    &mut |_| unreachable!("item uniforms refused"),
+                    &mut |_| unreachable!("item texel buffers refused"),
+                )
+                .map_err(|_| mod_api::RenderTypeError::Invalid)?;
             self.game
                 .client
                 .renderer
@@ -139,7 +138,7 @@ impl item_render::ItemDrawEnv for Env<'_, '_> {
                     pipelines.generation(),
                     render_type,
                     slot,
-                    setup,
+                    &plan,
                     bindings.as_ref(),
                 )?;
         }

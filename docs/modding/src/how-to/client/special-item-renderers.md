@@ -151,8 +151,7 @@ the same `SpecialModelContext`. The game does not cache the renderer's draw outp
   vanilla's `RenderType.draw` does. `layering` offsets the quads in view space.
   `texture_transform` `Offset` moves the atlas UVs. `Glint`, `EntityGlint` and
   `ArmorEntityGlint` draw a glint-only pass, with the glint texture scrolling over the model's own
-  UVs. Without `use_lightmap` no lightmap is bound and the quads are not lit by it, so call
-  `.use_lightmap(true)` for quads lit by the world. A glowing dropped item or item display draws
+  UVs. For built-in pipelines, call `.use_lightmap(true)` for quads lit by the world. A glowing dropped item or item display draws
   an `OutlineProperty::IsOutline` layer only into its outline, never as colour. It outlines an
   `OutlineProperty::AffectsOutline` layer when the setup binds the named outline texture
   (`Sampler0` unless named) to an atlas sprite, and an `OutlineProperty::None` layer (the
@@ -160,7 +159,9 @@ the same `SpecialModelContext`. The game does not cache the renderer's draw outp
 - For a mod pipeline on a dropped, framed, displayed or held item, use `PositionTexColor`
   quads, one colour target and a depth state. Bind each set-1 sampler by name with
   `with_texture`. Use `use_overlay(true)` for `Sampler1` and `use_lightmap(true)` for
-  `Sampler2`. The pipeline draws in the item's normal order, including translucent sorting.
+  `Sampler2` to bind the engine textures. With either toggle off, supply the corresponding
+  sampler with `with_texture` if declared. If a pipeline sprite owns set-0 `Sampler0`, omit
+  that binding or name the same atlas sprite. The pipeline draws in the item's normal order, including translucent sorting.
   Submission returns `RenderTypeError::Invalid` for incompatible layouts, missing textures,
   world depth, per-draw uniforms, GUI slots, active shader packs and translucent layers
   under Improved Transparency.

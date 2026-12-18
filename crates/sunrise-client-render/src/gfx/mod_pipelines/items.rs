@@ -3,12 +3,13 @@
 use super::super::Vertex;
 use super::bindings::GlobalsBindings;
 use super::*;
-use mod_api::{RenderSetup, RenderTypeError, Sampler, SamplerAddress, SamplerFilter};
+use crate::mod_pipelines::ItemBindingPlan;
+use mod_api::RenderTypeError;
 use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
 pub(super) struct Items {
-    hand: Option<wgpu::Buffer>,
+    uniforms: Option<[wgpu::Buffer; 2]>,
     types: HashMap<u32, ItemType>,
 }
 
@@ -28,7 +29,7 @@ impl super::super::Renderer {
         generation: u64,
         render_type: u32,
         slot: u32,
-        setup: &RenderSetup,
+        plan: &ItemBindingPlan<'_>,
         bindings: Option<&ResolvedDrawBindings>,
     ) -> Result<(), RenderTypeError> {
         let pipelines = &self
@@ -44,7 +45,7 @@ impl super::super::Renderer {
             self.output.frame.overlay_format,
             render_type,
             slot as usize,
-            setup,
+            plan,
             bindings,
         )
     }
@@ -57,7 +58,7 @@ impl ModPipelines {
         overlay: wgpu::TextureFormat,
         render_type: u32,
         slot: usize,
-        setup: &RenderSetup,
+        plan: &ItemBindingPlan<'_>,
         bindings: Option<&ResolvedDrawBindings>,
     ) -> Result<(), RenderTypeError> {
         let invalid = RenderTypeError::Invalid;
@@ -66,7 +67,7 @@ impl ModPipelines {
             .get_or_init(Mutex::default)
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let Items { hand, types } = &mut *items;
+        let Items { uniforms, types } = &mut *items;
         let views = bindings
             .into_iter()
             .flat_map(|b| &b.entries)
@@ -98,22 +99,7 @@ impl ModPipelines {
         let mut source = (*base.source).clone();
         let recipe = Arc::make_mut(&mut source.recipe);
         recipe.oit = None;
-        for entry in &mut recipe.bind_group_layout.entries {
-            let sampler = match entry.name.as_str() {
-                "Sampler1" | "Sampler2" => {
-                    Sampler::new(SamplerFilter::Linear, SamplerAddress::ClampToEdge)
-                }
-                name => {
-                    let texture = setup
-                        .textures
-                        .iter()
-                        .find(|t| t.name == name)
-                        .ok_or(invalid)?;
-                    Sampler::new(texture.filter, texture.address)
-                }
-            };
-            entry.kind = mod_api::BindingKind::CombinedImageSampler { sampler };
-        }
+        recipe.bind_group_layout.clone_from(&plan.layout);
         let mut attributes = PipelineVertex::ATTRIBUTES;
         attributes[2].offset = std::mem::offset_of!(Vertex, color) as u64;
         source.vertex_layouts = vec![OwnedVertexBufferLayout {
@@ -122,6 +108,25 @@ impl ModPipelines {
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: attributes.to_vec(),
         }];
+        let [world_buffer, hand_buffer] = uniforms.get_or_insert_with(|| {
+            ["Mod item world uniforms", "Mod item hand uniforms"].map(|label| {
+                device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some(label),
+                    size: 1024,
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                })
+            })
+        });
+        let globals = GlobalsBindings::new(
+            &source.globals_layout,
+            &source.recipe.program,
+            source.sprite.as_ref().map(|s| &s.0),
+            source.sprite_rect.as_ref(),
+            &self.sampler,
+        );
+        source.group = globals.group(device, "Mod item world", world_buffer);
+        let hand_group = globals.group(device, "Mod item hand", hand_buffer);
         let source = Arc::new(source);
         let world = self
             .compile(
@@ -133,18 +138,26 @@ impl ModPipelines {
                 None,
             )
             .map_err(|_| invalid)?;
-        let overlay = if overlay == self.color_format && !self.linear_light {
+        let overlay_linear = super::super::linear_blend::stores_linear(self.linear_light, overlay);
+        let same_encoding = overlay_linear == self.linear_light;
+        let overlay = if overlay == self.color_format && same_encoding {
             world.pipeline.clone()
         } else {
-            let fragment = gpu_scoped(device, || {
-                device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some("Item overlay fragment"),
-                    source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(
-                        source.recipe.program.fragment.clone(),
-                    )),
+            // The world module already has the frame's transfer function. Only a
+            // post-tonemap gamma overlay needs the original untranslated output.
+            let fragment = if same_encoding {
+                source.fragment_shader.clone()
+            } else {
+                gpu_scoped(device, || {
+                    device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                        label: Some("Item overlay fragment"),
+                        source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(
+                            source.recipe.program.fragment.clone(),
+                        )),
+                    })
                 })
-            })
-            .map_err(|_| invalid)?;
+                .map_err(|_| invalid)?
+            };
             Self::build_render_pipeline(
                 device,
                 "Mod item overlay",
@@ -168,22 +181,6 @@ impl ModPipelines {
             }
             _ => return Err(invalid),
         };
-        let hand = hand.get_or_insert_with(|| {
-            device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("Mod item hand uniforms"),
-                size: 1024,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            })
-        });
-        let hand_group = GlobalsBindings::new(
-            &source.globals_layout,
-            &source.recipe.program,
-            source.sprite.as_ref().map(|s| &s.0),
-            source.sprite_rect.as_ref(),
-            &self.sampler,
-        )
-        .group(device, "Mod item hand", hand);
         types.insert(
             render_type,
             ItemType {
@@ -210,9 +207,9 @@ impl ModPipelines {
     ) {
         if let Some(items) = self.items.get() {
             let items = items.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(hand) = &items.hand {
+            if let Some([world, hand]) = &items.uniforms {
                 let mut data = blocks();
-                upload(&self.vanilla, &data);
+                upload(world, &data);
                 data[256..320].copy_from_slice(bytemuck::cast_slice(&projection.to_cols_array()));
                 upload(hand, &data);
             }

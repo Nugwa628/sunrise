@@ -4443,13 +4443,16 @@ pub struct RenderSetup {
     /// Named textures for the mod pipeline's set-1 image samplers, with their own
     /// filtering and addressing. Item draws require every sampler exactly once and
     /// reject unknown names, missing textures, world depth and non-texture inputs.
-    /// Use the engine toggles for `Sampler1` and `Sampler2`.
+    /// With the engine toggles off, `Sampler1` and `Sampler2` accept ordinary textures.
+    /// When a pipeline sprite owns set-0 `Sampler0`, omit that name or supply the same
+    /// atlas sprite. The pipeline keeps its set-0 sampler state.
     pub textures: Vec<RenderTypeTexture>,
     /// Bind the engine lightmap texture to `Sampler2` (`RenderSetup.useLightmap`). Item quads
-    /// of a render type without it are not lit by the lightmap at all.
+    /// on built-in pipelines without it receive no lightmap. Mod pipelines can also bind
+    /// [`RenderTypeTextureSource::Lightmap`] explicitly.
     pub use_lightmap: bool,
     /// Bind the hurt/white-flash overlay texture to `Sampler1` (`RenderSetup.useOverlay`).
-    /// An item mod pipeline must declare that sampler exactly when this is enabled.
+    /// Enabling this requires an item mod pipeline to declare that sampler.
     pub use_overlay: bool,
     /// Whether geometry drawn with this render type participates in mining-crack crumbling
     /// (`RenderSetup.affectsCrumbling`).

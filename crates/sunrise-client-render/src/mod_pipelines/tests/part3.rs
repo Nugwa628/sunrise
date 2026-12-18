@@ -462,20 +462,16 @@ void main() {
             .use_lightmap(true)
             .use_overlay(true)
             .sort_on_upload(true);
-        built
-            .item_bindings(&setup, false, false, false, |bindings, overlay| {
-                assert!(overlay);
-                assert!(matches!(bindings.entries.as_slice(), [
+        let plan = built.item_bindings(&setup, false, false, false).unwrap();
+        assert_eq!(plan.overlay_slot, Some(2));
+        assert!(matches!(plan.bindings.entries.as_slice(), [
                 ("Sampler2", BindingValue::Texture(TextureSource::Lightmap)),
                 ("Detail", BindingValue::Texture(TextureSource::StandaloneTexture(detail))),
                 ("Sampler0", BindingValue::Texture(TextureSource::AtlasSprite(stone))),
             ] if **detail == id("example:detail") && **stone == id("example:stone")));
-                Ok(())
-            })
-            .unwrap();
         let invalid = Err(RenderTypeError::Invalid);
         let check = |b: &Built, s: &RenderSetup, gui, oit, pack| {
-            b.item_bindings(s, gui, oit, pack, |_, _| Ok(()))
+            b.item_bindings(s, gui, oit, pack).map(|_| ())
         };
         assert_eq!(check(built, &setup, true, false, false), invalid);
         assert_eq!(check(built, &setup, false, true, false), invalid);
@@ -489,12 +485,6 @@ void main() {
                 false
             ),
             Ok(())
-        );
-        assert_eq!(
-            built.item_bindings(&setup, false, false, false, |_, _| Err(
-                mod_api::PipelineDrawError::InvalidBinding
-            )),
-            invalid
         );
         let refuse =
             |b: &Built, s: &RenderSetup| assert_eq!(check(b, s, false, false, false), invalid);
@@ -537,11 +527,54 @@ void main() {
         let mut plain = built.clone();
         plain.bind_group_layout = BindGroupLayout::default();
         let plain_setup = RenderSetup::new(id("example:plain"), id("example:glow"));
-        plain
-            .item_bindings(&plain_setup, false, false, false, |bindings, overlay| {
-                assert!(!overlay);
-                assert!(bindings.entries.is_empty());
-                Ok(())
-            })
+        let empty = plain
+            .item_bindings(&plain_setup, false, false, false)
             .unwrap();
+        assert_eq!(empty.overlay_slot, None);
+        assert!(empty.bindings.entries.is_empty());
+
+        for (name, slot) in [("Sampler1", 2), ("Sampler2", 0)] {
+            let mut custom = setup
+                .clone()
+                .use_overlay(name != "Sampler1")
+                .use_lightmap(name != "Sampler2")
+                .with_texture(
+                    name,
+                    RenderTypeTextureSource::StandaloneTexture(id("example:custom")),
+                    SamplerFilter::Nearest,
+                    SamplerAddress::Repeat,
+                );
+            custom.validate().unwrap();
+            let plan = built.item_bindings(&custom, false, false, false).unwrap();
+            assert_eq!(plan.overlay_slot, (slot != 2).then_some(2));
+            assert!(plan.bindings.entries.iter().any(|(n, value)| *n == name && matches!(value, BindingValue::Texture(TextureSource::StandaloneTexture(tex)) if **tex == id("example:custom"))));
+            assert_eq!(
+                plan.layout.entries[slot].kind,
+                mod_api::BindingKind::CombinedImageSampler {
+                    sampler: Sampler::new(SamplerFilter::Nearest, SamplerAddress::Repeat)
+                }
+            );
+            if name == "Sampler2" {
+                custom.textures.last_mut().unwrap().source = RenderTypeTextureSource::Lightmap;
+                custom.validate().unwrap();
+                assert_eq!(check(built, &custom, false, false, false), Ok(()));
+            }
+            let collision = custom.use_overlay(true).use_lightmap(true);
+            assert!(collision.validate().is_err());
+            refuse(built, &collision);
+        }
+        let mut sprite = built.clone();
+        sprite.texture = Some(BuiltTexture::Sprite("example:stone".into()));
+        sprite.bind_group_layout.entries.pop();
+        let plan = sprite.item_bindings(&setup, false, false, false).unwrap();
+        assert_eq!(plan.layout.entries.len(), 3);
+        assert_eq!(plan.bindings.entries.len(), 2);
+        let mut implicit = setup.clone();
+        implicit.textures.remove(0);
+        assert_eq!(check(&sprite, &implicit, false, false, false), Ok(()));
+        refuse(built, &implicit);
+        let mut wrong = setup.clone();
+        wrong.textures[0].source = RenderTypeTextureSource::AtlasSprite(id("example:other"));
+        refuse(&sprite, &wrong);
+        refuse(&sprite, &depth);
     }
